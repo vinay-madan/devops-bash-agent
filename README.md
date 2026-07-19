@@ -27,6 +27,55 @@ Agent: -> get_system_overview()          CPU 87%, memory 94%
 - **Streaming** — watch every tool call as the agent reasons
 - **REST API** — optional FastAPI wrapper for CI/CD and monitoring hooks
 
+## Architecture
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│                       devops-bash-agent Pipeline                     │
+├──────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│   main.py (CLI)          POST /query                                 │
+│   interactive │ one-shot   (api.py · FastAPI)                        │
+│        │                        │                                    │
+│        └────────┬───────────────┘                                    │
+│                 ▼                                                    │
+│        ┌─────────────────────────┐                                   │
+│        │       agent/core.py     │                                   │
+│        │  Claude + ReAct loop    │◄──── MemorySaver                  │
+│        │      (LangGraph)        │      (multi-turn context)         │
+│        └───────────┬─────────────┘                                   │
+│                    │  think → act → observe → repeat                 │
+│                    ▼                                                 │
+│        ┌─────────────────────────┐                                   │
+│        │     agent/safety.py     │                                   │
+│        │     (Decision Gate)     │                                   │
+│        └───────────┬─────────────┘                                   │
+│                    │                                                 │
+│      ┌─────────────┼─────────────────┐                               │
+│      ▼             ▼                 ▼                               │
+│   SAFE          SENSITIVE         BLOCKED                            │
+│   (execute)     (execute + log)   (flow stops ⛔)                    │
+│      │             │                                                 │
+│      └──────┬──────┘                                                 │
+│             ▼                                                        │
+│   ┌───────────────────────────────────────────────┐                  │
+│   │               agent/tools/                    │                  │
+│   │  bash.py     system.py      kubernetes.py     │                  │
+│   │  commands    CPU/mem/disk   pods · events     │                  │
+│   │  files/logs  ports/procs    logs (read-only)  │                  │
+│   └───────────────────────┬───────────────────────┘                  │
+│                           │  output truncated, fed back to loop      │
+│                           ▼                                          │
+│              ✅ FINAL ANSWER: root cause                             │
+│                 + evidence + recommended fix                         │
+│                                                                      │
+│   GET /status/{job_id} ◄── poll async result (API mode)              │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Every command the agent proposes passes through the decision gate in `agent/safety.py` **before** execution — safe commands run silently, sensitive ones run with an audit log entry, and destructive ones are hard-blocked in code. The ReAct loop keeps iterating (think → act → observe) until the agent can name a root cause with evidence.
+
 ## Quickstart
 
 ```bash
